@@ -11,6 +11,14 @@ app_port: 7860
 
 **Podcast text in → podcast audio out**, using the real ElevenLabs API.
 
+**▶ Live: https://varunkvv.github.io/podgen/** — the browser edition
+(`pages/index.html`, served from the `gh-pages` branch). It runs entirely
+in your browser: paste your ElevenLabs key, configure a show, generate.
+ElevenLabs' API allows cross-origin calls, your key is sent only to
+`api.elevenlabs.io`, shows live in localStorage and music in IndexedDB.
+The FastAPI server edition below is the same pipeline for API-driven /
+self-hosted use.
+
 A *show* is fixed once — voices, model, tone, and its intro / interlude /
 outro music — in the configuration screen (or the JSON API). Every episode
 is then just a script rendered through that show.
