@@ -1,0 +1,14 @@
+# Render free tier blueprint: https://render.com/docs/blueprint-spec
+# Free web services sleep when idle and have an ephemeral disk --
+# fine for generating episodes, but show config/music won't survive a
+# restart. Hugging Face Spaces (see DEPLOY.md) is the recommended free home.
+services:
+  - type: web
+    name: podgen
+    runtime: docker
+    plan: free
+    envVars:
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: TAGGER_API_KEY
+        sync: false

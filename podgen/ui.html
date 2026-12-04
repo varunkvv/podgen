@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>podgen — podcast generator</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 980px; padding: 16px; }
+  h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 28px; }
+  label { display: block; font-size: 13px; margin: 8px 0 2px; opacity: .85; }
+  input, select, textarea { width: 100%; box-sizing: border-box; padding: 7px; font: inherit; font-size: 14px; }
+  textarea { min-height: 90px; }
+  #script { min-height: 220px; font-family: ui-monospace, monospace; }
+  button { padding: 8px 14px; font: inherit; cursor: pointer; margin: 6px 6px 6px 0; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .voice { border: 1px solid #8884; border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .pill { font-size: 12px; border: 1px solid #8886; border-radius: 999px; padding: 2px 8px; }
+  .muted { opacity: .7; font-size: 13px; }
+  pre { white-space: pre-wrap; border: 1px solid #8884; border-radius: 8px; padding: 10px; font-size: 13px; }
+  audio { width: 100%; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>🎙️ podgen</h1>
+<p class="muted">Podcast text in → podcast audio out, via the ElevenLabs API.
+Status: <span id="keyStatus" class="pill">checking…</span>
+<span class="muted">Voices come from your ElevenLabs account — use “Load my voices” after the server key is set, or paste any voice_id.</span></p>
+
+<h2>1 · Show configuration</h2>
+<label>Existing shows</label>
+<select id="showList"></select>
+<div class="row">
+  <div><label>Name</label><input id="f_name" placeholder="Earnings with Muse"></div>
+  <div><label>Slug</label><input id="f_slug" placeholder="earnings-with-muse"></div>
+</div>
+<label>Description</label><input id="f_desc">
+<div class="row">
+  <div><label>Model</label>
+    <select id="f_model">
+      <option value="eleven_v3">eleven_v3 — expressive, audio tags, dialogue</option>
+      <option value="eleven_multilingual_v2">eleven_multilingual_v2 — stable, long-form</option>
+      <option value="eleven_flash_v2_5">eleven_flash_v2_5 — fast/cheap</option>
+      <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 — fast</option>
+    </select></div>
+  <div><label>Language code (optional)</label><input id="f_lang" placeholder="en"></div>
+</div>
+<div class="row">
+  <div><label>Tone (drives auto-tagging)</label><input id="f_tone" value="warm, conversational, dry humour"></div>
+  <div><label>Theme</label><input id="f_theme" placeholder="long-term investing"></div>
+</div>
+<div class="row">
+  <div><label>Chunk size (chars / request)</label><input id="f_chunk" type="number" value="1800" min="200" max="5000"></div>
+  <div><label>Seed (optional)</label><input id="f_seed" type="number" placeholder="leave blank"></div>
+</div>
+
+<label>Voices</label>
+<div id="voices"></div>
+<button id="addVoice">+ Add voice</button>
+<button id="loadVoices">Load my voices from ElevenLabs</button>
+<span id="voiceHint" class="muted"></span>
+
+<h3>Auto expression tags</h3>
+<div class="row">
+  <div><label>Mode</label>
+    <select id="f_tagmode">
+      <option value="rules">rules — offline, deterministic</option>
+      <option value="llm">llm — fast System-1 style model</option>
+      <option value="rules+llm">rules + llm</option>
+      <option value="off">off — use only tags in the script</option>
+    </select></div>
+  <div><label>Tagger model (OpenAI-compatible)</label><input id="f_tagmodel" value="anthropic/claude-haiku-4.5"></div>
+</div>
+<div class="row">
+  <div><label>Tagger endpoint</label><input id="f_tagurl" value="https://openrouter.ai/api/v1"></div>
+  <div><label>Tagger key env var name</label><input id="f_tagenv" value="TAGGER_API_KEY"></div>
+</div>
+
+<h3>Fixed show music</h3>
+<p class="muted">Uploaded once per show; every episode gets the same intro, interlude and outro.</p>
+<div class="row">
+  <div><label>Intro music</label><input type="file" id="m_intro" accept="audio/*"><span class="muted" id="cur_intro"></span></div>
+  <div><label>Interlude music</label><input type="file" id="m_interlude" accept="audio/*"><span class="muted" id="cur_interlude"></span></div>
+</div>
+<div class="row">
+  <div><label>Outro music</label><input type="file" id="m_outro" accept="audio/*"><span class="muted" id="cur_outro"></span></div>
+  <div><label>Music volume (0–1)</label><input id="f_mvol" type="number" step="0.05" min="0" max="1" value="0.9"></div>
+</div>
+<label><input type="checkbox" id="f_sections" style="width:auto" checked> Play interlude between sections</label>
+<button id="saveShow">Save show</button> <span id="saveMsg" class="muted"></span>
+
+<h2>2 · Generate an episode</h2>
+<label>Script — <span class="muted">“SPEAKER: text” turns, “# Heading” = new section, “[[music]]” = interlude, [tags] allowed inline</span></label>
+<textarea id="script" placeholder="HOST: Welcome back. [chuckles] Today we look at what actually changed this quarter.
+ALEX: And what did not change, which matters more."></textarea>
+<div>
+  <button id="previewTags">Preview auto-tags</button>
+  <button id="generate">Generate audio</button>
+  <span id="genMsg" class="muted"></span>
+</div>
+<pre id="tagged" style="display:none"></pre>
+<div id="player"></div>
+
+<h2>Recent jobs</h2>
+<div id="jobs" class="muted">—</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let voiceCatalog = [];
+
+function voiceRow(v = {}) {
+  const d = document.createElement('div'); d.className = 'voice';
+  d.innerHTML = `<div class="row">
+    <div><label>Speaker label</label><input class="v_speaker" value="${v.speaker||''}" placeholder="HOST"></div>
+    <div><label>Voice</label><input class="v_id" list="voiceIds" value="${v.voice_id||''}" placeholder="voice_id">
+    </div></div>
+    <div class="row">
+    <div><label>Stability</label><input class="v_stab" type="number" step="0.05" min="0" max="1" value="${v.stability ?? 0.5}"></div>
+    <div><label>Similarity</label><input class="v_sim" type="number" step="0.05" min="0" max="1" value="${v.similarity_boost ?? 0.75}"></div>
+    </div>`;
+  return d;
+}
+$('addVoice').onclick = () => $('voices').appendChild(voiceRow());
+$('voices').appendChild(voiceRow({speaker:'HOST'}));
+$('voices').appendChild(voiceRow({speaker:'ALEX'}));
+
+async function loadVoices() {
+  const r = await fetch('/api/elevenlabs/voices');
+  if (!r.ok) { $('voiceHint').textContent = 'Could not load voices — is ELEVENLABS_API_KEY set on the server?'; return; }
+  const j = await r.json();
+  voiceCatalog = j.voices || [];
+  const dl = document.createElement('datalist'); dl.id = 'voiceIds';
+  dl.innerHTML = voiceCatalog.map(v => `<option value="${v.voice_id}">${v.name}</option>`).join('');
+  document.body.appendChild(dl);
+  $('voiceHint').textContent = voiceCatalog.length + ' voices loaded — start typing a voice_id field to pick.';
+}
+$('loadVoices').onclick = loadVoices;
+
+function collectShow() {
+  const voices = [...document.querySelectorAll('.voice')].map(d => ({
+    speaker: d.querySelector('.v_speaker').value.trim(),
+    voice_id: d.querySelector('.v_id').value.trim(),
+    stability: parseFloat(d.querySelector('.v_stab').value),
+    similarity_boost: parseFloat(d.querySelector('.v_sim').value),
+    style: 0, use_speaker_boost: true, speed: 1.0,
+  })).filter(v => v.speaker && v.voice_id);
+  return {
+    slug: $('f_slug').value.trim(), name: $('f_name').value.trim(),
+    description: $('f_desc').value, model_id: $('f_model').value,
+    language_code: $('f_lang').value.trim() || null,
+    tone: $('f_tone').value, theme: $('f_theme').value,
+    chunk_chars: parseInt($('f_chunk').value || '1800'),
+    seed: $('f_seed').value ? parseInt($('f_seed').value) : null,
+    voices,
+    tagger: { mode: $('f_tagmode').value, llm_model: $('f_tagmodel').value,
+              llm_base_url: $('f_tagurl').value, llm_api_key_env: $('f_tagenv').value,
+              max_tags_per_100_words: 2.0 },
+    music: { music_volume: parseFloat($('f_mvol').value || '0.9'),
+             interlude_between_sections: $('f_sections').checked,
+             intro_file: window._music?.intro_file || null,
+             interlude_file: window._music?.interlude_file || null,
+             outro_file: window._music?.outro_file || null,
+             intro_fade_out_s: 1.5, outro_fade_in_s: 1.0, interlude_max_s: 30,
+             gap_after_intro_s: 0.4, gap_between_chunks_s: 0.15 },
+    loudnorm: true, loudness_i: -17, output_format: 'mp3_44100_128',
+    pronunciation_dictionaries: [],
+  };
+}
+
+async function refreshShows(selectSlug) {
+  const shows = await (await fetch('/api/shows')).json();
+  $('showList').innerHTML = shows.map(s => `<option value="${s.slug}">${s.name} (${s.slug})</option>`).join('') || '<option value="">— no shows yet —</option>';
+  if (selectSlug) $('showList').value = selectSlug;
+}
+$('showList').onchange = async () => {
+  const s = await (await fetch('/api/shows/' + $('showList').value)).json();
+  window._music = s.music;
+  $('f_name').value = s.name; $('f_slug').value = s.slug; $('f_desc').value = s.description || '';
+  $('f_model').value = s.model_id; $('f_lang').value = s.language_code || '';
+  $('f_tone').value = s.tone; $('f_theme').value = s.theme || '';
+  $('f_chunk').value = s.chunk_chars; $('f_seed').value = s.seed ?? '';
+  $('f_tagmode').value = s.tagger.mode; $('f_tagmodel').value = s.tagger.llm_model;
+  $('f_tagurl').value = s.tagger.llm_base_url; $('f_tagenv').value = s.tagger.llm_api_key_env;
+  $('f_mvol').value = s.music.music_volume; $('f_sections').checked = s.music.interlude_between_sections;
+  $('cur_intro').textContent = s.music.intro_file || ''; $('cur_interlude').textContent = s.music.interlude_file || '';
+  $('cur_outro').textContent = s.music.outro_file || '';
+  $('voices').innerHTML = ''; s.voices.forEach(v => $('voices').appendChild(voiceRow(v)));
+};
+
+$('saveShow').onclick = async () => {
+  const show = collectShow();
+  const r = await fetch('/api/shows', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(show)});
+  if (!r.ok) { $('saveMsg').textContent = 'Save failed: ' + (await r.text()); return; }
+  for (const kind of ['intro', 'interlude', 'outro']) {
+    const f = $('m_' + kind).files[0];
+    if (f) { const fd = new FormData(); fd.append('file', f);
+      await fetch(`/api/shows/${show.slug}/music/${kind}`, {method: 'POST', body: fd}); }
+  }
+  $('saveMsg').textContent = 'Saved ✓';
+  await refreshShows(show.slug); $('showList').dispatchEvent(new Event('change'));
+};
+
+$('previewTags').onclick = async () => {
+  const r = await fetch('/api/tag-preview', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({show: collectShow(), script: $('script').value})});
+  const j = await r.json();
+  $('tagged').style.display = 'block'; $('tagged').textContent = j.tagged_script || JSON.stringify(j);
+};
+
+async function pollJob(id) {
+  const j = await (await fetch('/api/jobs/' + id)).json();
+  $('genMsg').textContent = `${j.status} ${j.stage || ''} ${j.detail || ''} ${j.error || ''}`;
+  if (j.status === 'done') {
+    $('player').innerHTML = `<audio controls src="/api/jobs/${id}/audio"></audio>
+      <a href="/api/jobs/${id}/audio" download>Download MP3</a> ·
+      <a href="/api/jobs/${id}/script" target="_blank">Tagged script</a>`;
+    refreshJobs();
+  } else if (j.status !== 'error') setTimeout(() => pollJob(id), 2500);
+}
+$('generate').onclick = async () => {
+  const slug = $('showList').value;
+  if (!slug) { $('genMsg').textContent = 'Save a show first.'; return; }
+  const r = await fetch('/api/generate', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({show_slug: slug, script: $('script').value, apply_tags: true})});
+  const j = await r.json();
+  if (!r.ok) { $('genMsg').textContent = JSON.stringify(j); return; }
+  pollJob(j.job_id);
+};
+
+async function refreshJobs() {
+  const jobs = await (await fetch('/api/jobs')).json();
+  $('jobs').innerHTML = jobs.map(j => `<div>${j.created_at ? new Date(j.created_at*1000).toLocaleString() : ''} — <b>${j.show}</b> ${j.title||''} — ${j.status}${j.status==='done' ? ` · <a href="/api/jobs/${j.job_id}/audio">audio</a>` : ''}</div>`).join('') || '—';
+}
+fetch('/health').then(r => r.json()).then(j =>
+  $('keyStatus').textContent = j.elevenlabs_key_configured ? 'ElevenLabs key configured on server ✓' : 'No server key — set ELEVENLABS_API_KEY');
+refreshShows(); refreshJobs();
+</script>
+</body>
+</html>
