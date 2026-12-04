@@ -26,6 +26,8 @@
 <p class="muted">Podcast text in → podcast audio out, via the ElevenLabs API.
 Status: <span id="keyStatus" class="pill">checking…</span>
 <span class="muted">Voices come from your ElevenLabs account — use “Load my voices” after the server key is set, or paste any voice_id.</span></p>
+<label>ElevenLabs API key (optional — if the server has none, or to use your own. Sent per request only, kept in this tab, never stored on the server)</label>
+<input id="apiKey" type="password" placeholder="sk_…" autocomplete="off">
 
 <h2>1 · Show configuration</h2>
 <label>Existing shows</label>
@@ -125,8 +127,12 @@ $('addVoice').onclick = () => $('voices').appendChild(voiceRow());
 $('voices').appendChild(voiceRow({speaker:'HOST'}));
 $('voices').appendChild(voiceRow({speaker:'ALEX'}));
 
+function keyHeaders() {
+  const k = $('apiKey').value.trim();
+  return k ? {'X-ElevenLabs-Key': k} : {};
+}
 async function loadVoices() {
-  const r = await fetch('/api/elevenlabs/voices');
+  const r = await fetch('/api/elevenlabs/voices', {headers: keyHeaders()});
   if (!r.ok) { $('voiceHint').textContent = 'Could not load voices — is ELEVENLABS_API_KEY set on the server?'; return; }
   const j = await r.json();
   voiceCatalog = j.voices || [];
@@ -221,7 +227,7 @@ async function pollJob(id) {
 $('generate').onclick = async () => {
   const slug = $('showList').value;
   if (!slug) { $('genMsg').textContent = 'Save a show first.'; return; }
-  const r = await fetch('/api/generate', {method: 'POST', headers: {'Content-Type': 'application/json'},
+  const r = await fetch('/api/generate', {method: 'POST', headers: {'Content-Type': 'application/json', ...keyHeaders()},
     body: JSON.stringify({show_slug: slug, script: $('script').value, apply_tags: true})});
   const j = await r.json();
   if (!r.ok) { $('genMsg').textContent = JSON.stringify(j); return; }

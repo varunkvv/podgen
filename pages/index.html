@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>podgen — podcast generator</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 980px; padding: 16px; }
+  h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 28px; }
+  label { display: block; font-size: 13px; margin: 8px 0 2px; opacity: .85; }
+  input, select, textarea { width: 100%; box-sizing: border-box; padding: 7px; font: inherit; font-size: 14px; }
+  textarea { min-height: 90px; }
+  #script { min-height: 220px; font-family: ui-monospace, monospace; }
+  button { padding: 8px 14px; font: inherit; cursor: pointer; margin: 6px 6px 6px 0; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .voice { border: 1px solid #8884; border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .muted { opacity: .7; font-size: 13px; }
+  pre { white-space: pre-wrap; border: 1px solid #8884; border-radius: 8px; padding: 10px; font-size: 13px; }
+  audio { width: 100%; margin-top: 8px; }
+  .warn { border: 1px solid #d97706; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>🎙️ podgen</h1>
+<p class="muted">Podcast text in → podcast audio out, straight from your browser to the ElevenLabs API.
+Nothing passes through a podgen server: your key and your audio stay on this machine.</p>
+<p class="warn">Your ElevenLabs key is used only in this browser tab, sent only to api.elevenlabs.io.
+Optionally remember it on this device (localStorage) — never share this page with a key saved on a shared computer.</p>
+
+<label>ElevenLabs API key</label>
+<input id="apiKey" type="password" placeholder="sk_…" autocomplete="off">
+<label><input type="checkbox" id="rememberKey" style="width:auto"> Remember key on this device</label>
+<div><button id="checkKey">Check key &amp; load my voices</button> <span id="keyMsg" class="muted"></span></div>
+
+<h2>1 · Show configuration</h2>
+<label>Existing shows (saved in this browser)</label>
+<select id="showList"></select>
+<div class="row">
+  <div><label>Name</label><input id="f_name" placeholder="Earnings with Muse"></div>
+  <div><label>Slug</label><input id="f_slug" placeholder="earnings-with-muse"></div>
+</div>
+<div class="row">
+  <div><label>Model</label>
+    <select id="f_model">
+      <option value="eleven_v3">eleven_v3 — expressive, audio tags, dialogue</option>
+      <option value="eleven_v4">eleven_v4 — newest, stitching + tags (check your plan)</option>
+      <option value="eleven_multilingual_v2">eleven_multilingual_v2 — stable, long-form</option>
+      <option value="eleven_flash_v2_5">eleven_flash_v2_5 — fast/cheap</option>
+      <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 — fast</option>
+    </select></div>
+  <div><label>Language code (optional)</label><input id="f_lang" placeholder="en"></div>
+</div>
+<div class="row">
+  <div><label>Tone (drives auto-tagging)</label><input id="f_tone" value="warm, conversational, dry humour"></div>
+  <div><label>Theme</label><input id="f_theme" placeholder="long-term investing"></div>
+</div>
+<div class="row">
+  <div><label>Chunk size (chars / request)</label><input id="f_chunk" type="number" value="1800" min="200" max="5000"></div>
+  <div><label>Auto-tag mode</label>
+    <select id="f_tagmode">
+      <option value="rules">rules — offline, deterministic</option>
+      <option value="off">off — only tags in the script</option>
+    </select></div>
+</div>
+<label>Voices</label>
+<div id="voices"></div>
+<button id="addVoice">+ Add voice</button>
+
+<h3>Fixed show music</h3>
+<p class="muted">Stored in this browser per show; every episode gets the same intro, interlude and outro.</p>
+<div class="row">
+  <div><label>Intro music</label><input type="file" id="m_intro" accept="audio/*"><span class="muted" id="cur_intro"></span></div>
+  <div><label>Interlude music</label><input type="file" id="m_interlude" accept="audio/*"><span class="muted" id="cur_interlude"></span></div>
+</div>
+<div class="row">
+  <div><label>Outro music</label><input type="file" id="m_outro" accept="audio/*"><span class="muted" id="cur_outro"></span></div>
+  <div><label>Music volume (0–1)</label><input id="f_mvol" type="number" step="0.05" min="0" max="1" value="0.9"></div>
+</div>
+<label><input type="checkbox" id="f_sections" style="width:auto" checked> Play interlude between sections</label>
+<div><button id="saveShow">Save show</button> <button id="deleteShow">Delete show</button> <span id="saveMsg" class="muted"></span></div>
+
+<h2>2 · Generate an episode</h2>
+<label>Script — <span class="muted">“SPEAKER: text” turns, “# Heading” = new section, “[[music]]” = interlude, [tags] allowed inline</span></label>
+<textarea id="script" placeholder="HOST: Welcome back. [chuckles] Today we look at what actually changed this quarter.
+ALEX: And what did not change, which matters more."></textarea>
+<div>
+  <button id="previewTags">Preview auto-tags</button>
+  <button id="generate">Generate audio</button>
+  <span id="genMsg" class="muted"></span>
+</div>
+<pre id="tagged" style="display:none"></pre>
+<div id="player"></div>
+
+<p class="muted" style="margin-top:36px">podgen · <a href="https://github.com/varunkvv/podgen">source on GitHub</a> · server version (FastAPI + API) lives in the same repo.</p>
+
+<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const EL = 'https://api.elevenlabs.io/v1';
+const store = {
+  get shows() { try { return JSON.parse(localStorage.getItem('podgen.shows') || '[]'); } catch { return []; } },
+  set shows(v) { localStorage.setItem('podgen.shows', JSON.stringify(v)); },
+};
+function key() { return $('apiKey').value.trim(); }
+function headers() { return {'xi-api-key': key(), 'Content-Type': 'application/json'}; }
+
+/* ---------------- IndexedDB for music blobs ---------------- */
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('podgen', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('music');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function musicPut(k, blob) { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction('music', 'readwrite').objectStore('music').put(blob, k); t.onsuccess = res; t.onerror = () => rej(t.error); }); }
+async function musicGet(k) { const db = await idb(); return new Promise((res, rej) => { const t = db.transaction('music').objectStore('music').get(k); t.onsuccess = () => res(t.result || null); t.onerror = () => rej(t.error); }); }
+
+/* ---------------- script parsing & chunking (port of podgen/script.py) ---------------- */
+const TAG_RE = /\[[^\[\]]{1,60}\]/g;
+function parseScript(text, defaultSpeaker) {
+  const parts = []; let section = {title: '', turns: []}; let current = null;
+  const flushTurn = () => { if (current && current.text.trim()) section.turns.push(current); current = null; };
+  const flushSection = () => { flushTurn(); if (section.turns.length) parts.push({kind: 'section', section}); section = {title: '', turns: []}; };
+  for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
+    const line = raw.trimEnd();
+    const mm = line.match(/^\s*\[\[\s*music(?::\s*(intro|interlude|outro))?\s*\]\]\s*$/i);
+    if (mm) { flushSection(); parts.push({kind: 'music', musicKind: (mm[1] || 'interlude').toLowerCase()}); continue; }
+    if (line.trim().startsWith('#') || line.trim() === '---') { const t = line.replace(/^[#\s]+/, '').trim(); flushSection(); section.title = t; continue; }
+    if (!line.trim()) { flushTurn(); continue; }
+    const m = line.match(/^\s*([A-Za-z][A-Za-z0-9 _\-']{0,40}?)\s*:\s+(.*)$/);
+    if (m) { flushTurn(); current = {speaker: m[1].trim().toUpperCase(), text: m[2].trim()}; }
+    else if (current) current.text += ' ' + line.trim();
+    else current = {speaker: defaultSpeaker.toUpperCase(), text: line.trim()};
+  }
+  flushSection(); return parts;
+}
+function splitLongText(text, max) {
+  if (text.length <= max) return [text];
+  const sentences = text.split(/(?<=[.!?…])\s+(?=[A-Z0-9"“\[])/);
+  const pieces = [];
+  for (let s of sentences) {
+    if (s.length <= max) { pieces.push(s); continue; }
+    let cur = '';
+    for (const clause of s.split(/(?<=[,;:])\s+/)) {
+      if (clause.length > max) {
+        for (const w of clause.split(' ')) {
+          if (cur.length + w.length + 1 > max) { pieces.push(cur.trim()); cur = w; }
+          else cur = (cur + ' ' + w).trim();
+        }
+      } else if (cur.length + clause.length + 1 > max) { pieces.push(cur.trim()); cur = clause; }
+      else cur = (cur + ' ' + clause).trim();
+    }
+    if (cur) pieces.push(cur.trim());
+  }
+  const out = []; let buf = '';
+  for (const p of pieces) {
+    if (buf && buf.length + p.length + 1 > max) { out.push(buf.trim()); buf = p; }
+    else buf = (buf + ' ' + p).trim();
+  }
+  if (buf) out.push(buf.trim());
+  return out.filter(Boolean);
+}
+function chunkSection(section, max) {
+  const chunks = []; let cur = [], curLen = 0;
+  const flush = () => { if (cur.length) chunks.push({inputs: cur, charCount: curLen}); cur = []; curLen = 0; };
+  for (const turn of section.turns) {
+    for (const piece of splitLongText(turn.text.trim(), max)) {
+      if (cur.length && curLen + piece.length > max) flush();
+      cur.push({speaker: turn.speaker, text: piece}); curLen += piece.length;
+    }
+  }
+  flush(); return chunks;
+}
+
+/* ---------------- rule tagger (port of podgen/tagging.py) ---------------- */
+const stripTags = t => t.replace(TAG_RE, '').replace(/\s+/g, ' ').trim();
+function tagForSentence(s, tone, isFirst) {
+  if (/\[[^\]]{1,60}\]/.test(s.slice(0, 40))) return null;
+  if (/\b(ha(ha)+|funny|hilarious|absurd|ridiculous)\b/i.test(s)) return 'chuckles';
+  if (/\b(between us|confidentially|off the record|quietly)\b/i.test(s)) return 'whispers';
+  if (/\b(unfortunately|sadly|alas|the hard part|the problem is)\b/i.test(s)) return 'sighs';
+  if (s.endsWith('?')) return 'curious';
+  if (/\b(wow|incredible|unbelievable|remarkable|extraordinary)\b/i.test(s) || (s.endsWith('!') && s.length > 12)) return 'excited';
+  if (/\b(importantly|let me be clear|the truth is|seriously)\b/i.test(s)) return 'seriously';
+  if (isFirst) {
+    if (/dry|deadpan|sardonic/i.test(tone)) return 'mischievously';
+    if (/energetic|upbeat|excited/i.test(tone)) return 'excited';
+    if (/serious|grave|solemn/i.test(tone)) return 'seriously';
+    if (/warm|gentle|calm/i.test(tone)) return 'warmly';
+    if (/thoughtful|reflective/i.test(tone)) return 'thoughtfully';
+  }
+  if (s.endsWith('...') || s.endsWith('…')) return 'pauses';
+  return null;
+}
+function ruleTagTurn(text, tone, maxTags) {
+  if (maxTags <= 0) return text;
+  let used = 0;
+  return text.split(/(?<=[.!?…])\s+/).map((s, i) => {
+    if (used < maxTags) { const t = tagForSentence(s, tone, i === 0); if (t) { used++; return `[${t}] ${s}`; } }
+    return s;
+  }).join(' ');
+}
+function autoTag(turns, show) {
+  if (show.taggerMode === 'off') return turns;
+  return turns.map(t => {
+    const words = stripTags(t.text).split(' ').length;
+    const n = words < 10 ? 0 : Math.max(1, Math.floor(words * 2 / 100));
+    return {speaker: t.speaker, text: ruleTagTurn(t.text, show.tone, n)};
+  });
+}
+
+/* ---------------- show form ---------------- */
+function voiceRow(v = {}) {
+  const d = document.createElement('div'); d.className = 'voice';
+  d.innerHTML = `<div class="row">
+    <div><label>Speaker label</label><input class="v_speaker" value="${v.speaker || ''}" placeholder="HOST"></div>
+    <div><label>Voice id</label><input class="v_id" list="voiceIds" value="${v.voice_id || ''}" placeholder="voice_id"></div></div>
+    <div class="row">
+    <div><label>Stability</label><input class="v_stab" type="number" step="0.05" min="0" max="1" value="${v.stability ?? 0.5}"></div>
+    <div><label>Similarity</label><input class="v_sim" type="number" step="0.05" min="0" max="1" value="${v.similarity_boost ?? 0.75}"></div></div>`;
+  return d;
+}
+$('addVoice').onclick = () => $('voices').appendChild(voiceRow());
+function collectShow() {
+  const voices = [...document.querySelectorAll('.voice')].map(d => ({
+    speaker: d.querySelector('.v_speaker').value.trim().toUpperCase(),
+    voice_id: d.querySelector('.v_id').value.trim(),
+    stability: parseFloat(d.querySelector('.v_stab').value),
+    similarity_boost: parseFloat(d.querySelector('.v_sim').value),
+    style: 0, use_speaker_boost: true, speed: 1.0,
+  })).filter(v => v.speaker && v.voice_id);
+  return { slug: $('f_slug').value.trim().toLowerCase(), name: $('f_name').value.trim(),
+    model_id: $('f_model').value, language_code: $('f_lang').value.trim() || null,
+    tone: $('f_tone').value, theme: $('f_theme').value,
+    chunk_chars: parseInt($('f_chunk').value || '1800'), taggerMode: $('f_tagmode').value,
+    voices, musicVolume: parseFloat($('f_mvol').value || '0.9'),
+    interludeBetweenSections: $('f_sections').checked,
+    musicNames: window._musicNames || {} };
+}
+function fillShow(s) {
+  window._musicNames = s.musicNames || {};
+  $('f_name').value = s.name; $('f_slug').value = s.slug; $('f_model').value = s.model_id;
+  $('f_lang').value = s.language_code || ''; $('f_tone').value = s.tone; $('f_theme').value = s.theme || '';
+  $('f_chunk').value = s.chunk_chars; $('f_tagmode').value = s.taggerMode || 'rules';
+  $('f_mvol').value = s.musicVolume ?? 0.9; $('f_sections').checked = s.interludeBetweenSections !== false;
+  $('cur_intro').textContent = s.musicNames.intro || ''; $('cur_interlude').textContent = s.musicNames.interlude || '';
+  $('cur_outro').textContent = s.musicNames.outro || '';
+  $('voices').innerHTML = ''; (s.voices || []).forEach(v => $('voices').appendChild(voiceRow(v)));
+}
+function refreshList(sel) {
+  const shows = store.shows;
+  $('showList').innerHTML = shows.map(s => `<option value="${s.slug}">${s.name} (${s.slug})</option>`).join('') || '<option value="">— no shows yet —</option>';
+  if (sel) $('showList').value = sel;
+}
+$('showList').onchange = () => { const s = store.shows.find(x => x.slug === $('showList').value); if (s) fillShow(s); };
+$('saveShow').onclick = async () => {
+  const show = collectShow();
+  if (!show.slug || !show.name) { $('saveMsg').textContent = 'Name and slug required.'; return; }
+  for (const kind of ['intro', 'interlude', 'outro']) {
+    const f = $('m_' + kind).files[0];
+    if (f) { await musicPut(`${show.slug}:${kind}`, f); show.musicNames[kind] = f.name; }
+  }
+  store.shows = [...store.shows.filter(s => s.slug !== show.slug), show];
+  $('saveMsg').textContent = 'Saved ✓'; refreshList(show.slug); fillShow(show);
+};
+$('deleteShow').onclick = () => {
+  const slug = $('showList').value; store.shows = store.shows.filter(s => s.slug !== slug);
+  refreshList(); $('saveMsg').textContent = 'Deleted.';
+};
+
+/* ---------------- ElevenLabs ---------------- */
+$('apiKey').value = localStorage.getItem('podgen.key') || '';
+$('rememberKey').checked = !!localStorage.getItem('podgen.key');
+$('apiKey').addEventListener('change', () => {
+  if ($('rememberKey').checked) localStorage.setItem('podgen.key', key());
+  else localStorage.removeItem('podgen.key');
+});
+$('checkKey').onclick = async () => {
+  if (!key()) { $('keyMsg').textContent = 'Paste your key first.'; return; }
+  $('keyMsg').textContent = 'Checking…';
+  try {
+    const sub = await (await fetch(`${EL}/user/subscription`, {headers: headers()})).json();
+    const vs = await (await fetch(`${EL}/voices`, {headers: headers()})).json();
+    const dl = document.createElement('datalist'); dl.id = 'voiceIds';
+    dl.innerHTML = (vs.voices || []).map(v => `<option value="${v.voice_id}">${v.name}</option>`).join('');
+    document.body.appendChild(dl);
+    $('keyMsg').textContent = `Key works ✓ — ${sub.tier} tier, ${sub.character_count}/${sub.character_limit} characters used. ${(vs.voices || []).length} voices loaded.`;
+  } catch (e) { $('keyMsg').textContent = 'Key check failed: ' + e.message; }
+};
+async function elPost(path, payload) {
+  const r = await fetch(`${EL}${path}`, {method: 'POST', headers: headers(), body: JSON.stringify(payload)});
+  if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 300)}`);
+  return {blob: await r.blob(), requestId: r.headers.get('request-id')};
+}
+function voiceFor(show, speaker) {
+  const v = show.voices.find(v => v.speaker === speaker.toUpperCase());
+  if (v) return v;
+  if (show.voices.length === 1) return show.voices[0];
+  throw new Error('No voice configured for speaker ' + speaker);
+}
+
+/* ---------------- audio assembly (WebAudio) ---------------- */
+async function decode(ctx, blob) { return ctx.decodeAudioData(await blob.arrayBuffer()); }
+function schedule(ctx, dest, buffer, when, {gain = 1, fadeIn = 0, fadeOut = 0, maxDur = null} = {}) {
+  const src = ctx.createBufferSource(); src.buffer = buffer;
+  const g = ctx.createGain(); const dur = maxDur ? Math.min(buffer.duration, maxDur) : buffer.duration;
+  g.gain.setValueAtTime(gain, when);
+  if (fadeIn > 0) { g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(Math.max(gain, 0.0002), when + fadeIn); }
+  if (fadeOut > 0 && dur > fadeOut) { g.gain.setValueAtTime(gain, when + dur - fadeOut); g.gain.linearRampToValueAtTime(0.0001, when + dur); }
+  src.connect(g); g.connect(dest); src.start(when); if (maxDur) src.stop(when + dur);
+  return dur;
+}
+async function assemble(items, music, show) {
+  // items: [{type:'speech'|'interlude', buffer}] in order; music: {intro, interlude, outro} buffers|null
+  const sr = 44100;
+  let total = 0.5;
+  const seq = [];
+  if (music.intro) { seq.push({b: music.intro, gain: show.musicVolume, fadeOut: 1.5}); total += music.intro.duration + 0.4; }
+  items.forEach((it, i) => {
+    if (it.type === 'interlude' && music.interlude) { const d = Math.min(music.interlude.duration, 30); seq.push({b: music.interlude, gain: show.musicVolume, fadeIn: 0.8, fadeOut: 1.2, maxDur: 30}); total += d; }
+    else if (it.type === 'speech') { seq.push({b: it.buffer, gain: 1}); total += it.buffer.duration + 0.15; }
+  });
+  if (music.outro) { seq.push({b: music.outro, gain: show.musicVolume, fadeIn: 1.0, fadeOut: 2.0}); total += music.outro.duration; }
+  const off = new OfflineAudioContext(2, Math.ceil(total * sr), sr);
+  let t = 0;
+  for (const p of seq) { const d = schedule(off, off.destination, p.b, t, p); t += d + (p.b === music.intro ? 0.4 : 0) + (p.gain === 1 ? 0.15 : 0); }
+  let rendered = await off.startRendering();
+  // loudness: measure RMS, apply makeup gain toward about -17 dB RMS with a peak ceiling
+  let sum = 0, peak = 0, n = 0;
+  for (let ch = 0; ch < rendered.numberOfChannels; ch++) { const d = rendered.getChannelData(ch); for (let i = 0; i < d.length; i += 7) { sum += d[i] * d[i]; n++; peak = Math.max(peak, Math.abs(d[i])); } }
+  const rmsDb = 20 * Math.log10(Math.sqrt(sum / n) || 1e-9);
+  let gainDb = Math.min(-17 - rmsDb, 20 * Math.log10(0.89 / (peak || 1)));
+  gainDb = Math.max(-6, Math.min(gainDb, 24));
+  const g = Math.pow(10, gainDb / 20);
+  if (Math.abs(g - 1) > 0.01) {
+    for (let ch = 0; ch < rendered.numberOfChannels; ch++) { const d = rendered.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] *= g; }
+  }
+  return rendered;
+}
+function bufferToWav(buffer) {
+  const nCh = 2, sr = buffer.sampleRate, len = buffer.length;
+  const out = new DataView(new ArrayBuffer(44 + len * nCh * 2));
+  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+  wstr(0, 'RIFF'); out.setUint32(4, 36 + len * nCh * 2, true); wstr(8, 'WAVEfmt ');
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, nCh, true);
+  out.setUint32(24, sr, true); out.setUint32(28, sr * nCh * 2, true); out.setUint16(32, nCh * 2, true);
+  out.setUint16(34, 16, true); wstr(36, 'data'); out.setUint32(40, len * nCh * 2, true);
+  const L = buffer.getChannelData(0), R = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : L;
+  let o = 44;
+  for (let i = 0; i < len; i++, o += 4) {
+    out.setInt16(o, Math.max(-1, Math.min(1, L[i])) * 32767, true);
+    out.setInt16(o + 2, Math.max(-1, Math.min(1, R[i])) * 32767, true);
+  }
+  return new Blob([out], {type: 'audio/wav'});
+}
+function bufferToMp3(buffer) {
+  if (typeof lamejs === 'undefined') return null;
+  const enc = new lamejs.Mp3Encoder(2, buffer.sampleRate, 128);
+  const L = buffer.getChannelData(0), R = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : L;
+  const to16 = d => { const o = new Int16Array(d.length); for (let i = 0; i < d.length; i++) o[i] = Math.max(-1, Math.min(1, d[i])) * 32767; return o; };
+  const l16 = to16(L), r16 = to16(R), parts = [];
+  for (let i = 0; i < l16.length; i += 1152) {
+    const d = enc.encodeBuffer(l16.subarray(i, i + 1152), r16.subarray(i, i + 1152));
+    if (d.length) parts.push(new Uint8Array(d));
+  }
+  const end = enc.flush(); if (end.length) parts.push(new Uint8Array(end));
+  return new Blob(parts, {type: 'audio/mpeg'});
+}
+
+/* ---------------- generate ---------------- */
+function taggedPreview(show, scriptText) {
+  const parts = parseScript(scriptText, show.voices[0]?.speaker || 'HOST');
+  const lines = [];
+  for (const p of parts) {
+    if (p.kind === 'music') lines.push(`[[music:${p.musicKind}]]`);
+    else {
+      if (p.section.title) lines.push('# ' + p.section.title);
+      for (const t of autoTag(p.section.turns, show)) lines.push(`${t.speaker}: ${t.text}`);
+      lines.push('');
+    }
+  }
+  return {parts, text: lines.join('\n').trim()};
+}
+$('previewTags').onclick = () => {
+  const show = collectShow();
+  $('tagged').style.display = 'block';
+  $('tagged').textContent = taggedPreview(show, $('script').value).text;
+};
+$('generate').onclick = async () => {
+  const slug = $('showList').value;
+  const show = store.shows.find(s => s.slug === slug);
+  if (!show) { $('genMsg').textContent = 'Save a show first.'; return; }
+  if (!key()) { $('genMsg').textContent = 'Paste your ElevenLabs key first.'; return; }
+  if (!show.voices.length) { $('genMsg').textContent = 'Show has no voices.'; return; }
+  $('generate').disabled = true;
+  try {
+    const {parts} = taggedPreview(show, $('script').value);
+    $('tagged').style.display = 'block'; $('tagged').textContent = taggedPreview(show, $('script').value).text;
+    const timeline = [];
+    for (const p of parts) {
+      if (p.kind === 'music') timeline.push({kind: 'music'});
+      else { for (const c of chunkSection(p.section, show.chunk_chars)) timeline.push({kind: 'chunk', chunk: c}); if (show.interludeBetweenSections) timeline.push({kind: 'music'}); }
+    }
+    if (timeline.length && timeline[timeline.length - 1].kind === 'music') timeline.pop();
+    const chunksOnly = timeline.filter(x => x.kind === 'chunk');
+    const flat = chunksOnly.map(c => c.chunk.inputs.map(i => i.text).join(' '));
+    const multi = show.voices.length > 1 || new Set(parts.flatMap(p => p.kind === 'section' ? p.section.turns.map(t => t.speaker) : [])).size > 1;
+    const actx = new AudioContext();
+    const items = []; const requestIds = [];
+    let ci = -1;
+    for (const item of timeline) {
+      if (item.kind === 'music') { items.push({type: 'interlude'}); continue; }
+      ci++;
+      $('genMsg').textContent = `Generating chunk ${ci + 1}/${chunksOnly.length}…`;
+      let res;
+      if (multi) {
+        const payload = { inputs: item.chunk.inputs.map(t => { const v = voiceFor(show, t.speaker); return {text: t.text, voice_id: v.voice_id, voice_settings: {stability: v.stability, similarity_boost: v.similarity_boost, style: v.style, use_speaker_boost: v.use_speaker_boost, speed: v.speed}}; }), model_id: show.model_id };
+        if (show.language_code) payload.language_code = show.language_code;
+        if (requestIds.length) payload.previous_request_ids = requestIds.slice(-3);
+        if (ci > 0) payload.previous_text = flat[ci - 1].slice(-100);
+        if (ci + 1 < flat.length) payload.future_text = flat[ci + 1].slice(0, 100);
+        res = await elPost('/text-to-dialogue?output_format=mp3_44100_128', payload);
+      } else {
+        const v = voiceFor(show, item.chunk.inputs[0].speaker);
+        const payload = { text: flat[ci], model_id: show.model_id, voice_settings: {stability: v.stability, similarity_boost: v.similarity_boost, style: v.style, use_speaker_boost: v.use_speaker_boost, speed: v.speed} };
+        if (show.language_code) payload.language_code = show.language_code;
+        if (requestIds.length) payload.previous_request_ids = requestIds.slice(-3);
+        if (ci > 0) payload.previous_text = flat[ci - 1].slice(-1000);
+        if (ci + 1 < flat.length) payload.next_text = flat[ci + 1].slice(0, 1000);
+        res = await elPost(`/text-to-speech/${v.voice_id}?output_format=mp3_44100_128`, payload);
+      }
+      if (res.requestId) requestIds.push(res.requestId);
+      items.push({type: 'speech', buffer: await decode(actx, res.blob)});
+    }
+    $('genMsg').textContent = 'Assembling with music + loudness…';
+    const music = {};
+    for (const kind of ['intro', 'interlude', 'outro']) {
+      const b = await musicGet(`${show.slug}:${kind}`);
+      music[kind] = b ? await decode(actx, b) : null;
+    }
+    const rendered = await assemble(items, music, show);
+    const mp3 = bufferToMp3(rendered);
+    const blob = mp3 || bufferToWav(rendered);
+    const url = URL.createObjectURL(blob);
+    const ext = mp3 ? 'mp3' : 'wav';
+    $('player').innerHTML = `<audio controls src="${url}"></audio>
+      <a href="${url}" download="podgen-${show.slug}.${ext}">Download ${ext.toUpperCase()}</a>
+      <span class="muted">${chunksOnly.length} chunk(s), ${flat.join(' ').length} characters, request ids: ${requestIds.join(', ') || '—'}</span>`;
+    $('genMsg').textContent = 'Done ✓';
+  } catch (e) {
+    $('genMsg').textContent = 'Failed: ' + e.message;
+  } finally { $('generate').disabled = false; }
+};
+
+/* ---------------- init ---------------- */
+(function init() {
+  const demo = { slug: 'demo', name: 'Demo — George & Sarah', model_id: 'eleven_v3', language_code: null,
+    tone: 'warm, conversational, dry humour', theme: 'long-term investing', chunk_chars: 1800, taggerMode: 'rules',
+    voices: [ {speaker: 'HOST', voice_id: 'JBFqnCBsd6RMkjVDRZzb', stability: 0.5, similarity_boost: 0.75, style: 0, use_speaker_boost: true, speed: 1},
+              {speaker: 'ALEX', voice_id: 'EXAVITQu4vr4xnSDxMaL', stability: 0.5, similarity_boost: 0.75, style: 0, use_speaker_boost: true, speed: 1} ],
+    musicVolume: 0.9, interludeBetweenSections: true, musicNames: {} };
+  if (!store.shows.length) store.shows = [demo];
+  refreshList(store.shows[0].slug);
+  const s = store.shows[0]; if (s) fillShow(s);
+})();
+</script>
+</body>
+</html>
